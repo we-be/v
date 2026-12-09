@@ -107,52 +107,49 @@ pub fn close(handle int) ! {
 // Select waits for an io operation (specified by parameter `test`) to be available
 fn select(handle int, test Select, timeout time.Duration) !bool {
 	$if !windows {
-		if handle < 0 {
-			return error_with_code('net: invalid socket handle for select', C.EINVAL)
+		// Not select: an fd_set has no room for a descriptor at or above FD_SETSIZE.
+		return poll_wait(handle, test, timeout)
+	} $else {
+		set := C.fd_set{}
+
+		C.FD_ZERO(&set)
+		C.FD_SET(handle, &set)
+
+		// infinite timeout is signaled by passing null as the timeout to select.
+		if timeout == infinite_timeout {
+			match test {
+				.read {
+					socket_error(C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, &C.timeval(unsafe { nil })))!
+				}
+				.write {
+					socket_error(C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, &C.timeval(unsafe { nil })))!
+				}
+				.except {
+					socket_error(C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, &C.timeval(unsafe { nil })))!
+				}
+			}
+		} else {
+			seconds := timeout / time.second
+			microseconds := time.Duration(timeout - (seconds * time.second)).microseconds()
+			tt := C.timeval{
+				tv_sec:  u64(seconds)
+				tv_usec: u64(microseconds)
+			}
+			match test {
+				.read {
+					socket_error(C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, &tt))!
+				}
+				.write {
+					socket_error(C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, &tt))!
+				}
+				.except {
+					socket_error(C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, &tt))!
+				}
+			}
 		}
-		if handle >= C.FD_SETSIZE {
-			return error_with_code('net: socket handle exceeds FD_SETSIZE', C.EINVAL)
-		}
+
+		return C.FD_ISSET(handle, &set) != 0
 	}
-	set := C.fd_set{}
-
-	C.FD_ZERO(&set)
-	C.FD_SET(handle, &set)
-
-	// infinite timeout is signaled by passing null as the timeout to select.
-	if timeout == infinite_timeout {
-		match test {
-			.read {
-				socket_error(C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, &C.timeval(unsafe { nil })))!
-			}
-			.write {
-				socket_error(C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, &C.timeval(unsafe { nil })))!
-			}
-			.except {
-				socket_error(C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, &C.timeval(unsafe { nil })))!
-			}
-		}
-	} else {
-		seconds := timeout / time.second
-		microseconds := time.Duration(timeout - (seconds * time.second)).microseconds()
-		tt := C.timeval{
-			tv_sec:  u64(seconds)
-			tv_usec: u64(microseconds)
-		}
-		match test {
-			.read {
-				socket_error(C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, &tt))!
-			}
-			.write {
-				socket_error(C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, &tt))!
-			}
-			.except {
-				socket_error(C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, &tt))!
-			}
-		}
-	}
-
-	return C.FD_ISSET(handle, &set) != 0
 }
 
 @[inline]
